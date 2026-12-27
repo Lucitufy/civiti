@@ -1,150 +1,74 @@
-# CIVITI
+# CIVITI — Code & Security Review
 
-**Student Portfolio & Achievement Platform** untuk mahasiswa Jurusan Teknologi Informasi, Politeknik Negeri Samarinda (POLNES).
+Overall, **CIVITI** is a remarkably well-structured, clean, and security-conscious native PHP application. For a university web programming project (*Proyek UAS*), it exceeds expectations in terms of code organization, modern UI/UX patterns, and defense-in-depth practices.
 
-Mahasiswa memakai CIVITI untuk memamerkan proyek, mencatat prestasi, dan membagikan profil portofolio. Admin Jurusan memverifikasi akun dan sertifikat.
+---
 
-> Proyek UAS mata kuliah Pemrograman Web Interaktif.
+## 1. Security Strengths (What You Did Great)
 
-## Fitur
+* **SQL Injection Protection:** Consistent use of PDO with prepared statements and `PDO::ATTR_EMULATE_PREPARES => false` across the entire application.
+* **Authentication & Session Security:**
+  * Passwords are properly hashed using `password_hash()` and verified with `password_verify()`.
+  * `session_regenerate_id(true)` is called on login to prevent session fixation.
+  * Session cookies are hardened with `httponly => true` and `samesite => 'Lax'`.
+* **CSRF Protection:** All state-changing `POST` actions (including likes, deletes, profile updates, and admin actions) validate a cryptographically secure CSRF token using `hash_equals()`.
+* **XSS Mitigation:** User-generated content is consistently escaped via the `e()` helper (`htmlspecialchars` with `ENT_QUOTES`).
+* **File Upload Hardening:**
+  * Validates MIME types server-side using `finfo(FILEINFO_MIME_TYPE)` rather than trusting file extensions or `$_FILES['type']`.
+  * Enforces file size limits and renames uploaded files with `bin2hex(random_bytes(...))`.
+  * Uses `basename()` during deletion and serving to prevent directory traversal attacks.
+  * **Private Certificates:** Serving certificates through `actions/certificate-view.php` with ownership/admin checks is an excellent pattern for protecting sensitive student documents.
 
-**Pengunjung**
-- Menjelajahi karya dengan pencarian (judul, deskripsi, nama, NIM) serta filter kategori dan program studi
-- Membuka detail proyek dan profil publik mahasiswa
+---
 
-**Mahasiswa**
-- Daftar akun, lalu masuk dengan email, NIM, atau username setelah admin menyetujui
-- Tambah, ubah, dan hapus proyek dengan gambar sampul serta tautan demo
-- Thumbnail dan pemutar video otomatis untuk tautan YouTube
-- Mencatat prestasi dan mengunggah sertifikat untuk diverifikasi
-- Menyukai proyek (like)
-- Mengatur profil, memotong foto profil, mengganti password, dan menghapus akun
-- Mencetak profil ke PDF lewat fitur cetak browser
+## 2. Bugs & Security Gaps to Fix
 
-**Admin**
-- Menyetujui atau menolak pendaftaran akun
-- Memeriksa sertifikat, lalu menyetujui atau menolak prestasi
-- Mengaktifkan, menonaktifkan, mengubah peran, dan menghapus pengguna
-- Melihat statistik dan sebaran mahasiswa per program studi
+### A. Unverified Accounts Can Still Log In? (Edge Case in `actions/login-process.php`)
+In `actions/login-process.php`, you check:
+```php
+$status_verif = $user['status_verifikasi'] ?? 'disetujui';
+```
+While the database schema defaults to `'menunggu'`, falling back to `'disetujui'` in PHP is a **fail-open** pattern. It is safer to fail closed (`?? 'menunggu'`).
 
-Antarmuka menyediakan mode terang dan gelap.
-
-## Teknologi
-
-| Bagian | Teknologi |
-|---|---|
-| Backend | PHP native (tanpa framework), PDO |
-| Database | MySQL / MariaDB |
-| Frontend | HTML, CSS, JavaScript (vanilla) |
-| Server lokal | XAMPP (Apache + MySQL) |
-| Font | Bricolage Grotesque, Figtree (Google Fonts) |
-
-## Instalasi
-
-### Prasyarat
-- XAMPP dengan PHP 7.4 atau lebih baru (disarankan 8.x)
-- Ekstensi PHP `pdo_mysql`, `mbstring`, dan `fileinfo`
-
-### Langkah
-
-1. Clone repositori ke folder `htdocs`. Nama folder harus `civiti`.
-
-   ```bash
-   cd C:/xampp/htdocs
-   git clone <URL-REPOSITORI> civiti
-   ```
-
-2. Jalankan **Apache** dan **MySQL** dari XAMPP Control Panel.
-
-3. Buka `http://localhost/phpmyadmin`, pilih tab **Import**, lalu unggah `database/civiti.sql`. Skrip ini membuat database `civiti` beserta tabelnya.
-
-4. Sesuaikan `config/database.php` jika pengaturanmu berbeda:
-
-   ```php
-   define('BASE_URL', '/civiti');
-   define('DB_HOST', 'localhost');
-   define('DB_NAME', 'civiti');
-   define('DB_USER', 'root');
-   define('DB_PASS', '');
-   ```
-
-5. Pastikan folder `uploads/projects/` ada dan bisa ditulis. Aplikasi membuat `uploads/avatars/` dan `uploads/certificates/` saat unggahan pertama.
-
-6. Buka `http://localhost/civiti`.
-
-### Membuat akun admin
-
-Daftar akun lewat halaman **Daftar**, lalu jalankan SQL berikut di phpMyAdmin:
-
+### B. Session Avatar Bug on Login
+In `actions/login-process.php`, you set `$_SESSION['foto'] = $user['foto'] ?? null;`, but the `SELECT` query right above it **does not select the `foto` column**:
 ```sql
-USE civiti;
-UPDATE users
-SET role = 'admin', status_verifikasi = 'disetujui', aktif = 1
-WHERE username = 'usernameanda';
+SELECT id, nama, username, nim, email, role, password, aktif, status_verifikasi 
+FROM users ...
 ```
+As a result, a user's profile picture won't appear in the navbar immediately after logging in until they edit and save their profile. **Fix:** Add `foto` to the `SELECT` list in `actions/login-process.php`.
 
-## Alur Penggunaan
+### C. Incomplete File Cleanup on Account Deletion
+When a user deletes their own account (`actions/account-delete.php`) or an admin deletes a user (`admin/users.php`), the code deletes their **project images**, but forgets to delete:
+1. Their **profile photo** (`hapus_foto_profil()`).
+2. Their **certificate files** (`hapus_sertifikat()`).
 
-1. Mahasiswa mendaftar. Status akun: `menunggu`.
-2. Admin mencocokkan NIM dan program studi, lalu menyetujui akun.
-3. Mahasiswa masuk, mengunggah proyek, dan mengajukan prestasi.
-4. Admin memeriksa sertifikat. Prestasi yang lolos tampil di profil publik.
+Because `ON DELETE CASCADE` only removes the database rows, those physical files will remain orphaned on the server disk.
 
-## Struktur Folder
+### D. Missing `uploads/` Direct Access Protection
+While `actions/certificate-view.php` restricts access to certificates, if a user guesses the random filename of a PDF in `/civiti/uploads/certificates/cert_xxx.pdf`, Apache will serve it directly unless blocked.
+* **Fix:** Add a `.htaccess` file inside `uploads/certificates/` containing:
+  ```apache
+  Require all denied
+  ```
+* Also consider disabling script execution in `uploads/` via `.htaccess` (`php_flag engine off`).
 
-```text
-civiti/
-├── actions/          # Pemroses form (login, register, simpan, hapus, like)
-├── admin/            # Dashboard, kelola pengguna, verifikasi prestasi
-├── assets/
-│   ├── css/          # style.css
-│   ├── img/          # logo.png, favicon.png
-│   └── js/           # main.js
-├── config/           # Koneksi database
-├── database/         # civiti.sql
-├── includes/         # auth, functions, header, navbar, footer
-├── uploads/          # Foto profil, gambar proyek, sertifikat
-├── index.php         # Beranda
-├── explore.php       # Jelajahi karya
-├── profile.php       # Profil publik
-├── dashboard.php     # Dashboard mahasiswa
-└── ...               # Halaman lain
-```
+### E. Missing Login Redirect on `project-like.php` Fallback
+In `assets/js/main.js`, if a non-logged-in user tries to like a project, `actions/project-like.php` returns JSON with `pesan`. The JS checks for `"masuk"` in the message and redirects to `/login.php`. However, `dashboard.php` and `profile.php` also contain inline JS that doesn't conflict, so this works—just keep in mind that checking `res.status === 401` is cleaner and less brittle than string-matching Indonesian text.
 
-## Struktur Database
+---
 
-```mermaid
-erDiagram
-    users ||--o{ projects : memiliki
-    users ||--o{ achievements : memiliki
-    users ||--o{ project_likes : memberi
-    projects ||--o{ project_likes : menerima
-```
+## 3. Code Quality & Performance Improvements
 
-| Tabel | Isi |
-|---|---|
-| `users` | Akun, profil, peran, status verifikasi |
-| `projects` | Karya portofolio |
-| `achievements` | Prestasi dan berkas sertifikat |
-| `project_likes` | Like (satu per pengguna per proyek) |
+1. **N+1 Query Problem in Listings (`index.php`, `explore.php`, `profile.php`)**
+   In your `foreach ($karya as $k)` loops, you call `hitung_like_proyek($k['id'])` and `user_sudah_like($k['id'], ...)` for every single card. On `explore.php` with 50 projects, that fires **100+ extra SQL queries**.
+   * **Fix:** Calculate `jml_like` (and optionally `sudah_like`) directly in the main `SELECT` query using a subquery or `LEFT JOIN`, just like you already did in `my-projects.php`!
 
-## Keamanan
+2. **Code Duplication in `assets/css/`**
+   You have `assets/css/style.backup.css` committed to the repo. Consider removing backup files before submitting or pushing to production.
 
-- Query memakai prepared statement (PDO)
-- Password di-hash dengan `password_hash()`
-- Form aksi memakai token CSRF
-- ID sesi diganti setelah login
-- Output di-escape dengan `htmlspecialchars()`
-- Unggahan diperiksa ukuran dan tipe MIME, lalu diberi nama acak
+3. **Open Redirect Potential in `actions/project-like.php`**
+   For non-AJAX requests, `project-like.php` redirects to `$_SERVER['HTTP_REFERER']`. If someone crafts a malicious `Referer` header, it could trigger an open redirect. Validate that the referer starts with your site's origin/path, or simply redirect back to `project-detail.php?id={$project_id}`.
 
-| Jenis unggahan | Format | Maksimal |
-|---|---|---|
-| Gambar proyek | JPG, PNG, WebP | 2 MB |
-| Foto profil | JPG, PNG, WebP | 2 MB |
-| Sertifikat | PDF, JPG, PNG, WebP | 3 MB |
-
-## Pengembang
-
-**Bagas Adhek Aryanto**
-NIM 256651050, Kelas TIM 3B
-D4 Teknik Informatika Multimedia, Jurusan Teknologi Informasi, Politeknik Negeri Samarinda
+4. **Inline `<script>` Blocks**
+   `dashboard.php` and `profile.php` have small inline `<script>` tags for copying links. Moving these into `assets/js/main.js` (using a shared `data-copy` attribute or class) keeps the HTML cleaner and makes it easier to adopt a strict Content Security Policy (CSP) later.
